@@ -6,19 +6,22 @@ import { useWalletAccount } from "hooks/useWalletAccount";
 import { useAppDispatch } from "hooks/common";
 import { addAddress, removeAddress } from "redux/reducers/ValidatorSlice";
 import { useWriteContract } from "wagmi";
-import Web3 from "web3";
 import { formatNumber } from "utils/numberUtils";
 import * as moment from "moment";
 import { useUnstakingPoolData } from "hooks/useUnstakingPoolData";
-import { getExplorerAPIURL } from "config/env";
-import { getNetworkProposalContract } from "config/contract";
 import { useRewardUpdateHour } from "hooks/useRewardUpdateHour";
+import { fetchVoterStatus } from "utils/voterStatus";
 
 interface VoterData {
   balance: string | null;
   lastVoted: string | null;
   loading: boolean;
 }
+
+// Minutes between refreshes. Both figures are slow-moving (a gas float and a
+// vote that lands roughly hourly), so there is nothing to gain from polling
+// often; the tab is skipped entirely while hidden.
+const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
 // Create a custom hook for fetching voter data
 const useVoterData = (voter: string) => {
@@ -34,32 +37,13 @@ const useVoterData = (voter: string) => {
     try {
       setData((prev) => ({ ...prev, loading: true }));
 
-      // Fetch both balance and transactions in parallel
-      const [balanceResponse, txResponse] = await Promise.all([
-        fetch(getExplorerAPIURL() + `api/v2/addresses/` + voter),
-        fetch(
-          getExplorerAPIURL() + `api/v2/addresses/` + voter + `/transactions`
-        ),
-      ]);
-
-      const [balanceData, txData] = await Promise.all([
-        balanceResponse.json(),
-        txResponse.json(),
-      ]);
-
-      const newBalance = Web3.utils.fromWei(balanceData.coin_balance);
-
-      const firstOccurrence = txData.items.find(
-        (item: any) =>
-          item.method === "execProposal" &&
-          item.to.hash === getNetworkProposalContract()
-      );
-
-      const timestamp = firstOccurrence ? firstOccurrence.timestamp : null;
+      // Balance and last vote both come from our own RPC list, so no
+      // third-party explorer is involved.
+      const status = await fetchVoterStatus(voter);
 
       setData(() => ({
-        balance: newBalance,
-        lastVoted: timestamp,
+        balance: status.balance,
+        lastVoted: status.lastVoted,
         loading: false,
       }));
     } catch (error) {
@@ -68,11 +52,29 @@ const useVoterData = (voter: string) => {
     }
   }, [voter]);
 
-  // Initial fetch and setup polling
+  // Initial fetch, a slow poll, and an immediate refresh when the tab returns
+  // to the foreground so a page left open does not show stale figures.
   React.useEffect(() => {
     fetchData();
-    const intervalId = setInterval(fetchData, 30000);
-    return () => clearInterval(intervalId);
+
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchData();
+      }
+    }, REFRESH_INTERVAL_MS);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        fetchData();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [fetchData]);
 
   return data;
@@ -132,7 +134,7 @@ const VoterRow = memo(
             })()}
         </td>
         <td className="text-center px-[30px] py-[8px] text-[14px] md:text-[16px]">
-          {moment.utc(lastVoted).local().format("D MMM YYYY h:mm a")}
+          {lastVoted ? moment.utc(lastVoted).local().format("D MMM YYYY h:mm a") : "\u2014"}
         </td>
       </tr>
     );
