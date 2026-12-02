@@ -6,11 +6,11 @@ import { useWalletAccount } from "hooks/useWalletAccount";
 import { useAppDispatch } from "hooks/common";
 import { addAddress, removeAddress } from "redux/reducers/ValidatorSlice";
 import { useWriteContract } from "wagmi";
-import Web3 from "web3";
 import { formatNumber } from "utils/numberUtils";
 import * as moment from "moment";
 import { useUnstakingPoolData } from "hooks/useUnstakingPoolData";
 import { useRewardUpdateHour } from "hooks/useRewardUpdateHour";
+import { fetchVoterStatus } from "utils/voterStatus";
 
 interface VoterData {
   balance: string | null;
@@ -37,27 +37,13 @@ const useVoterData = (voter: string) => {
     try {
       setData((prev) => ({ ...prev, loading: true }));
 
-      // One call for this wallet: balance and last vote both come from our own
-      // RPC list via the API route, so no third-party explorer is involved.
-      const response = await fetch(
-        `/api/voterStatus?addresses=${encodeURIComponent(voter)}`
-      );
-
-      if (!response.ok) {
-        throw new Error(`voter status ${response.status}`);
-      }
-
-      const payload = await response.json();
-      const entry = payload[voter] ?? Object.values(payload)[0] as any;
-
-      const newBalance = Web3.utils.fromWei(entry.balanceWei);
-      const lastVoted = entry.lastVoteTimestamp
-        ? new Date(entry.lastVoteTimestamp * 1000).toISOString()
-        : null;
+      // Balance and last vote both come from our own RPC list, so no
+      // third-party explorer is involved.
+      const status = await fetchVoterStatus(voter);
 
       setData(() => ({
-        balance: newBalance,
-        lastVoted,
+        balance: status.balance,
+        lastVoted: status.lastVoted,
         loading: false,
       }));
     } catch (error) {
